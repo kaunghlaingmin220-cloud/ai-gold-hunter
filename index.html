@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>AI GOLD HUNTER</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d0f12;color:#e8e8e8;font:15px -apple-system,sans-serif;padding:env(safe-area-inset-top) 12px 24px}
+h1{font-size:18px;color:#e6b84a;margin:14px 0 8px}
+#price{font-size:32px;font-weight:700}
+#badge{display:inline-block;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:700;background:#444}
+#info{color:#9aa0a6;font-size:12px;margin:6px 0;min-height:30px}
+.tfs{display:flex;gap:6px;margin:8px 0}
+button{flex:1;min-height:44px;border:0;border-radius:8px;background:#1d2127;color:#e8e8e8;font-size:15px}
+button.on{background:#e6b84a;color:#000;font-weight:700}
+canvas{width:100%;height:55vh;background:#12151a;border-radius:8px;display:block}
+input{width:100%;min-height:44px;border-radius:8px;border:1px solid #333;background:#12151a;color:#fff;padding:0 10px;font-size:16px;margin-bottom:8px}
+.row{display:flex;gap:6px;margin-top:8px}
+</style>
+</head>
+<body>
+<h1>AI GOLD HUNTER · XAUUSD</h1>
+<div id="setup" hidden>
+  <p>Twelve Data API key ကို ထည့်ပါ။ ဒီဖုန်းထဲမှာပဲ သိမ်းပါမယ်။</p>
+  <input id="key" type="password" placeholder="API key" autocomplete="off" autocapitalize="off">
+  <div class="row"><button id="save" class="on">Save</button></div>
+</div>
+<div id="app" hidden>
+  <div id="price">—</div>
+  <span id="badge">NO DATA</span>
+  <div id="info"></div>
+  <div class="tfs" id="tfs"></div>
+  <canvas id="chart"></canvas>
+  <div class="row"><button id="refresh">Refresh</button><button id="forget">Change key</button></div>
+  <p style="color:#9aa0a6;font-size:12px">Data: Twelve Data. No simulated data. Analysis only, no real trades. Times: Bangkok (UTC+7).</p>
+</div>
+<script>
+const TF={M1:['1min',60],M5:['5min',300],M15:['15min',900],H1:['1h',3600],H4:['4h',14400]};
+const $=id=>document.getElementById(id);
+const store={get(){try{return localStorage.getItem('tdkey')}catch(e){return this.v||null}},
+  set(v){this.v=v;try{v?localStorage.setItem('tdkey',v):localStorage.removeItem('tdkey')}catch(e){}}};
+let tf='M1',cache={},busy={},errors={};
+
+// Regular hours estimate (New York time): weekend and daily 17:00-18:00 break. Holidays not detected.
+function marketClosed(now=new Date()){
+  const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',hourCycle:'h23'}).formatToParts(now).map(x=>[x.type,x.value]));
+  const d=p.weekday,h=+p.hour;
+  return d==='Sat'||(d==='Fri'&&h>=17)||(d==='Sun'&&h<18)||h===17;
+}
+const fmt=t=>new Date(t).toLocaleString('en-GB',{timeZone:'Asia/Bangkok',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+
+async function load(force){
+  const want=tf,c=cache[want],key=store.get();
+  render();
+  if(!key||busy[want]||(!force&&c&&Date.now()-c.at<110000))return;
+  busy[want]=true;
+  try{
+    const u=new URL('https://api.twelvedata.com/time_series');
+    u.search=new URLSearchParams({symbol:'XAU/USD',interval:TF[want][0],outputsize:80,timezone:'UTC',apikey:key});
+    const j=await (await fetch(u)).json();
+    if(j.status!=='ok'||!Array.isArray(j.values))throw new Error(j.message||'Bad response');
+    const bars=j.values.map(v=>({t:Date.parse(v.datetime.replace(' ','T')+'Z'),o:+v.open,h:+v.high,l:+v.low,c:+v.close}))
+      .filter(b=>[b.t,b.o,b.h,b.l,b.c].every(Number.isFinite)).reverse();
+    if(!bars.length)throw new Error('No candles');
+    cache[want]={bars,at:Date.now()};delete errors[want];
+  }catch(e){errors[want]=e.message}
+  busy[want]=false;
+  render();
+}
+
+function render(){
+  const c=cache[tf],err=errors[tf];
+  let label='NO DATA',color='#555',price='—',info=err?'Error: '+err:'Loading…';
+  if(c){
+    const last=c.bars[c.bars.length-1];
+    price=last.c.toFixed(2);
+    const old=Date.now()-last.t>(TF[tf][1]*2+60)*1000||Date.now()-c.at>300000;
+    if(marketClosed()){label='MARKET CLOSED';color='#8a5a00'}
+    else if(err||old){label='STALE';color='#a33'}
+    else{label='LIVE FEED';color='#17803d'}
+    info='Last candle: '+fmt(last.t)+' · Fetched: '+fmt(c.at)+(err?' · Error: '+err:'');
+    if(marketClosed())info+=' · Prices shown now are not active trading';
+  }
+  $('price').textContent=price;$('badge').textContent=label;$('badge').style.background=color;$('info').textContent=info;
+  draw(c&&c.bars);
+}
+
+function draw(bars){
+  const cv=$('chart'),r=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  cv.width=W*r;cv.height=H*r;
+  const g=cv.getContext('2d');g.scale(r,r);
+  if(!bars)return;
+  const b=bars.slice(-60),hi=Math.max(...b.map(x=>x.h)),lo=Math.min(...b.map(x=>x.l)),pad=(hi-lo)*.08||1;
+  const w=W-58,y=v=>8+(hi+pad-v)/(hi-lo+2*pad)*(H-30),s=w/b.length;
+  g.font='11px sans-serif';g.lineWidth=1;
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4;g.strokeStyle='#222831';g.beginPath();g.moveTo(0,y(v));g.lineTo(w,y(v));g.stroke();g.fillStyle='#9aa0a6';g.fillText(v.toFixed(2),w+4,y(v)+4)}
+  b.forEach((k,i)=>{const x=i*s+s/2,col=k.c>=k.o?'#26a69a':'#ef5350';g.strokeStyle=g.fillStyle=col;
+    g.beginPath();g.moveTo(x,y(k.h));g.lineTo(x,y(k.l));g.stroke();
+    g.fillRect(x-s*.35,y(Math.max(k.o,k.c)),s*.7,Math.max(1,Math.abs(y(k.o)-y(k.c))))});
+  g.fillStyle='#9aa0a6';g.fillText(fmt(b[0].t),4,H-6);
+  const e=fmt(b[b.length-1].t);g.fillText(e,w-g.measureText(e).width,H-6);
+}
+
+function show(){
+  const has=!!store.get();$('setup').hidden=has;$('app').hidden=!has;
+  if(has)load();
+}
+Object.keys(TF).forEach(n=>{const x=document.createElement('button');x.textContent=n;if(n===tf)x.className='on';
+  x.onclick=()=>{tf=n;[...$('tfs').children].forEach(e=>e.className=e===x?'on':'');load()};$('tfs').appendChild(x)});
+$('save').onclick=()=>{const v=$('key').value.trim();if(v){store.set(v);$('key').value='';cache={};errors={};show()}};
+$('forget').onclick=()=>{store.set(null);cache={};errors={};show()};
+$('refresh').onclick=()=>load(true);
+addEventListener('resize',render);
+// auto refresh every 2 minutes, only while visible and market open (free plan: 800/day)
+setInterval(()=>{if(!document.hidden&&store.get()){marketClosed()?render():load()}},120000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&store.get())load()});
+show();
+</script>
+</body>
+</html>
